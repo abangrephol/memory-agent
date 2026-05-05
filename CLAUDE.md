@@ -1,4 +1,4 @@
-# Memory-Augmented Agent — Week 2 Foundation
+# Memory-Augmented Agent
 
 ## Stack
 - LangGraph 1.x (create_react_agent)
@@ -10,14 +10,14 @@
 ```bash
 cd ~/Work/revidev/portofolio/02-memory
 source .venv/bin/activate
-python agent.py          # CLI mode (prompts for thread_id)
-streamlit run streamlit_app.py  # Web UI with thread selector
+python agent.py          # CLI
+streamlit run streamlit_app.py  # Web UI
 ```
 
 ## Key Files
 - `agent.py` — MemoryAgent (ChromaDB + ReAct loop)
 - `memory.py` — ChromaMemory store (add/get/clear per thread_id)
-- `streamlit_app.py` — Web UI with thread selector + history display
+- `streamlit_app.py` — Web UI with thread selector + history
 - `requirements.txt` — Python dependencies
 
 ## Test

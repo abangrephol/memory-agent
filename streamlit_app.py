@@ -1,12 +1,14 @@
 """
-Streamlit web UI for Memory-Augmented Agent (Week 2)
-Adds ChromaDB-backed persistent conversation memory on top of Week 1's tools.
+Streamlit web UI for Memory-Augmented Agent.
+Adds ChromaDB-backed persistent conversation memory.
 """
 
+import datetime
 import os
 import re
+
 import streamlit as st
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 # ── LLM Config ────────────────────────────────────────────────────────────────
 
@@ -24,7 +26,7 @@ def get_model():
 
 
 def _make_tools():
-    """Same 3 tools as Week 1."""
+    """Tools for the agent."""
     from ddgs import DDGS
     from langchain_core.tools import tool
 
@@ -70,66 +72,28 @@ def build_agent_for_model(model):
     return create_react_agent(model, _make_tools())
 
 
-# ── Streamlit UI ─────────────────────────────────────────────────────────────
+# ── ChromaDB Helpers ─────────────────────────────────────────────────────────
 
-st.set_page_config(page_title="Memory Agent — Week 2", page_icon="🧠")
-st.title("🧠 Memory-Augmented Agent")
-st.markdown("**Week 2** — ChromaDB-backed conversation memory. Ask something, come back later, it remembers.")
+def get_persist_dir():
+    return os.getenv("CHROMA_PERSIST_DIR") or st.secrets.get("CHROMA_PERSIST_DIR", "/tmp/chromadb")
 
-# Session state
-if "thread_id" not in st.session_state:
-    st.session_state.thread_id = "default"
-if "agent" not in st.session_state:
-    st.session_state.agent = None
-if "agent_model" not in st.session_state:
-    st.session_state.agent_model = None
-if "history" not in st.session_state:
-    st.session_state.history = []
-if "memory_store" not in st.session_state:
-    st.session_state.memory_store = None
 
-# Init memory + agent
-if st.session_state.memory_store is None:
-    import chromadb
-    from chromadb.config import Settings
+def get_thread_collection(memory_store, thread_id):
+    """Get or create a ChromaDB collection for a thread_id.
 
-    persist_dir = os.getenv("CHROMA_PERSIST_DIR") or st.secrets.get("CHROMA_PERSIST_DIR", "/tmp/chromadb")
-    os.makedirs(persist_dir, exist_ok=True)
-    st.session_state.memory_store = chromadb.PersistentClient(path=persist_dir)
-
-if st.session_state.agent_model is None:
-    try:
-        st.session_state.agent_model = get_model()
-        st.session_state.agent = build_agent_for_model(st.session_state.agent_model)
-        st.success("Agent ready.")
-    except Exception as e:
-        st.error(f"LLM connection failed: {e}")
-
-# Thread ID selector
-st.sidebar.title("Thread Settings")
-thread_id = st.sidebar.text_input("Thread ID", value=st.session_state.thread_id)
-
-if thread_id != st.session_state.thread_id:
-    st.session_state.thread_id = thread_id
-    st.session_state.history = []
-    st.rerun()
-
-# Helper: get collection for thread
-def get_thread_collection(thread_id):
+    Collection names must be alphanumeric + underscore.
+    Hash the thread_id to get a safe, deterministic name.
+    """
     safe_name = f"thread_{abs(hash(thread_id)) % (10**12)}"
-    return st.session_state.memory_store.get_or_create_collection(
+    return memory_store.get_or_create_collection(
         name=safe_name,
         metadata={"thread_id": thread_id},
     )
 
-def get_msg_count(thread_id):
-    try:
-        return get_thread_collection(thread_id).count()
-    except Exception:
-        return 0
 
-def load_history(thread_id, limit=20):
-    col = get_thread_collection(thread_id)
+def load_history(memory_store, thread_id, limit=20):
+    """Load message history from ChromaDB for a thread."""
+    col = get_thread_collection(memory_store, thread_id)
     try:
         results = col.get(limit=limit, include=["documents", "metadatas"])
     except Exception:
@@ -143,9 +107,10 @@ def load_history(thread_id, limit=20):
             msgs.append({"role": meta.get("role", "unknown"), "content": doc})
     return msgs
 
-def save_messages(thread_id, messages):
-    import datetime
-    col = get_thread_collection(thread_id)
+
+def save_messages(memory_store, thread_id, messages):
+    """Save messages to ChromaDB for a thread."""
+    col = get_thread_collection(memory_store, thread_id)
     ids, docs, metas = [], [], []
     for i, msg in enumerate(messages):
         ts = datetime.datetime.now().timestamp()
@@ -156,34 +121,80 @@ def save_messages(thread_id, messages):
     if ids:
         col.add(ids=ids, documents=docs, metadatas=metas)
 
-# Sidebar stats
-msg_count = get_msg_count(st.session_state.thread_id)
+
+def clear_thread(memory_store, thread_id):
+    """Delete all stored messages for a thread."""
+    col = get_thread_collection(memory_store, thread_id)
+    all_items = col.get()
+    if all_items.get("ids"):
+        col.delete(ids=all_items["ids"])
+
+
+# ── Streamlit UI ─────────────────────────────────────────────────────────────
+
+st.set_page_config(page_title="Memory Agent", page_icon="🧠")
+st.title("🧠 Memory-Augmented Agent")
+st.markdown("ChromaDB-backed conversation memory. Ask something, come back later, it remembers.")
+
+# Init memory store
+if "memory_store" not in st.session_state:
+    import chromadb
+    persist_dir = get_persist_dir()
+    os.makedirs(persist_dir, exist_ok=True)
+    st.session_state.memory_store = chromadb.PersistentClient(path=persist_dir)
+
+# Init agent
+if "agent" not in st.session_state:
+    try:
+        model = get_model()
+        st.session_state.agent = build_agent_for_model(model)
+        st.success("Agent ready.")
+    except Exception as e:
+        st.error(f"LLM connection failed: {e}")
+
+# Thread ID selector
+st.sidebar.title("Thread Settings")
+thread_id = st.sidebar.text_input("Thread ID", value=st.session_state.get("thread_id", "default"))
+
+if thread_id != st.session_state.get("thread_id"):
+    st.session_state.thread_id = thread_id
+    st.session_state.chat_history = []
+    st.rerun()
+
+# Sidebar — message count + clear
+msg_count = 0
+if st.session_state.get("thread_id"):
+    try:
+        col = get_thread_collection(st.session_state.memory_store, st.session_state.thread_id)
+        msg_count = col.count()
+    except Exception:
+        msg_count = 0
+
 st.sidebar.markdown(f"**Messages stored:** {msg_count}")
 
 if st.sidebar.button("🗑️ Clear thread memory"):
-    col = get_thread_collection(st.session_state.thread_id)
-    all_items = col.get(include=["ids"])
-    if all_items["ids"]:
-        col.delete(ids=all_items["ids"])
-    st.session_state.history = []
+    clear_thread(st.session_state.memory_store, st.session_state.thread_id)
+    st.session_state.chat_history = []
     st.rerun()
 
 # Chat history display
-for msg in st.session_state.history:
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+
+for msg in st.session_state.chat_history:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
 # Input
 if prompt := st.chat_input("Ask me anything..."):
-    st.session_state.history.append({"role": "user", "content": prompt})
+    st.session_state.chat_history.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
             try:
-                # Load history + prepend
-                history = load_history(st.session_state.thread_id, limit=20)
+                history = load_history(st.session_state.memory_store, st.session_state.thread_id, limit=20)
                 messages = []
                 for msg in history:
                     if msg["role"] == "user":
@@ -192,7 +203,6 @@ if prompt := st.chat_input("Ask me anything..."):
                         messages.append(AIMessage(content=msg["content"]))
                 messages.append(HumanMessage(content=prompt))
 
-                # Run agent
                 response = st.session_state.agent.invoke(
                     {"messages": messages},
                     config={"configurable": {"thread_id": st.session_state.thread_id}},
@@ -200,13 +210,13 @@ if prompt := st.chat_input("Ask me anything..."):
                 answer = response["messages"][-1].content
                 st.markdown(answer)
 
-                # Save to ChromaDB
                 save_messages(
+                    st.session_state.memory_store,
                     st.session_state.thread_id,
                     [{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}],
                 )
-                st.session_state.history.append({"role": "assistant", "content": answer})
+                st.session_state.chat_history.append({"role": "assistant", "content": answer})
             except Exception as e:
                 err = f"Error: {e}"
                 st.error(err)
-                st.session_state.history.append({"role": "assistant", "content": err})
+                st.session_state.chat_history.append({"role": "assistant", "content": err})

@@ -1,21 +1,14 @@
 """
-Week 2: Memory-Augmented Agent — Extends Week 1 tool-use agent with ChromaDB persistence.
-Built on: ~/Work/revidev/portofolio/02-memory/
+Memory-Augmented Agent — ReAct loop with persistent ChromaDB memory.
 
-Same ReAct loop as Week 1, but now remembers conversations across sessions.
-
-Stack:
-- LangGraph 1.x (create_react_agent)
-- Ollama (qwen3.5:9b) — local, private, free
-- ChromaDB — persistent conversation history
-- 3 tools: web_search, calculator, file_read
+The agent remembers conversations across sessions by storing message history
+in ChromaDB. Each thread_id gets its own isolated memory store.
 
 Run:
   source .venv/bin/activate
   python agent.py
 """
 
-import os
 import re
 from langchain_core.messages import HumanMessage, AIMessage
 from langchain_ollama import ChatOllama
@@ -23,7 +16,7 @@ from langgraph.prebuilt import create_react_agent
 
 from memory import ChromaMemory
 
-# ─── TOOLS (same as Week 1) ──────────────────────────────────────────────────
+# ─── TOOLS ───────────────────────────────────────────────────────────────────
 
 def _make_tools():
     from ddgs import DDGS
@@ -55,7 +48,7 @@ def _make_tools():
     def file_read(path: str) -> str:
         """Read the contents of a text file. Returns full content or an error message."""
         try:
-            with open(os.path.expanduser(path), "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 content = f.read()
             if len(content) > 5000:
                 content = content[:5000] + f"\n\n[... Truncated at 5000 chars. Full: {len(content)} chars ...]"
@@ -72,7 +65,7 @@ def build_memory_agent(thread_id: str = "default", persist_dir: str = None):
 
     Args:
         thread_id: Unique identifier for this conversation thread.
-                   Different thread_ids = different memory stores.
+                   Different thread_ids = different, isolated memory stores.
         persist_dir: Where to store ChromaDB data (default: ~/.chromadb/memory)
     """
     memory = ChromaMemory(persist_dir=persist_dir)
@@ -88,7 +81,14 @@ def build_memory_agent(thread_id: str = "default", persist_dir: str = None):
 
 
 class MemoryAgent:
-    """Wrapper that adds persistent ChromaDB memory to a ReAct agent."""
+    """Wrapper that adds persistent ChromaDB memory to a ReAct agent.
+
+    On every invoke():
+        1. Load prior history from ChromaDB
+        2. Prepend history to the message list
+        3. Run the ReAct agent
+        4. Save the exchange to ChromaDB
+    """
 
     def __init__(self, agent, memory: ChromaMemory, thread_id: str):
         self.agent = agent
@@ -96,7 +96,7 @@ class MemoryAgent:
         self.thread_id = thread_id
 
     def invoke(self, user_message: str) -> str:
-        """Run one turn: load history → prepend to context → agent → save response."""
+        """Run one turn with full conversation history."""
         # 1. Load prior history
         history = self.memory.get_history(self.thread_id, limit=20)
 
@@ -134,6 +134,7 @@ class MemoryAgent:
         self.memory.clear(self.thread_id)
 
     def history_count(self) -> int:
+        """Number of messages stored for this thread."""
         return self.memory.count(self.thread_id)
 
 
@@ -141,9 +142,10 @@ class MemoryAgent:
 
 def main():
     print("=" * 60)
-    print("Memory-Augmented Agent — Week 2")
-    print("Model: Ollama qwen3.5:9b | Memory: ChromaDB | Tools: web_search, calculator, file_read")
-    print("Type 'exit' to quit | 'clear' to wipe memory | 'threads' to list threads")
+    print("Memory-Augmented Agent")
+    print("Model: Ollama qwen3.5:9b | Memory: ChromaDB")
+    print("Tools: web_search, calculator, file_read")
+    print("Type 'exit' to quit | 'clear' to wipe memory")
     print("=" * 60)
 
     thread_id = input("\nThread ID [default]: ").strip() or "default"
